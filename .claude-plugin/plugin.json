@@ -1,8 +1,8 @@
 {
   "name": "cartwright",
   "displayName": "Cartwright",
-  "version": "0.3.1",
-  "description": "Run Cartwright, the headless commerce core, with Claude: install it, deploy it, connect a storefront, extend it, check its health and report bugs. A guard blocks secret reads and asks before risky commands.",
+  "version": "0.4.0",
+  "description": "Run Cartwright, the headless commerce core, with Claude: install it, deploy it, connect a storefront, extend it, check its health, report bugs, and work a store's orders, refunds, prices and stock. A guard blocks secret reads and asks before risky commands and every store change.",
   "author": {
     "name": "boredompeaks"
   },
@@ -16,5 +16,32 @@
     "self-hosted",
     "razorpay",
     "cartwright"
-  ]
+  ],
+  "userConfig": {
+    "api_url": {
+      "type": "string",
+      "title": "Store address",
+      "description": "Where your store's API answers, like https://api.example.com. Leave empty if you only use the setup skills.",
+      "default": ""
+    },
+    "api_key": {
+      "type": "string",
+      "title": "Store API key",
+      "description": "From your store's admin, under API keys (Cartwright 1.1 or later). Choose only the scopes you want Claude to have.",
+      "sensitive": true
+    }
+  },
+  "mcpServers": {
+    "store": {
+      "command": "python3",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/scripts/store_server.py"
+      ],
+      "env": {
+        "CARTWRIGHT_API_URL": "${user_config.api_url}",
+        "CARTWRIGHT_API_KEY": "${user_config.api_key}",
+        "CLAUDE_PLUGIN_DATA": "${CLAUDE_PLUGIN_DATA}"
+      }
+    }
+  }
 }

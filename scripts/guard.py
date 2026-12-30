@@ -3,7 +3,8 @@
 
 Pattern matching over the tool input. It catches the ordinary spellings of a
 risky step; it is not a sandbox and a determined command can get past it.
-Active only inside a Cartwright checkout, or when the call names Cartwright.
+Active only inside a Cartwright checkout, or when the call names Cartwright;
+always for the store tools that change something.
 """
 
 import json
@@ -61,6 +62,9 @@ ASK = [
      "searches every file, .env included (add --exclude='.env*')"),
 ]
 
+STORE_WRITES = {"issue_refund": "refunds money", "fulfill_order": "moves an order on", "cancel_order": "cancels an order",
+                "change_prices": "changes prices", "adjust_stock": "changes stock", "save_product": "saves a product"}
+
 GITHUB_WRITE = re.compile(r"(write|create|update|add|merge|push|fork|delete|assign|request|submit|run_)", re.I)
 GITHUB_READ = re.compile(r"^(get|list|search)_|_read$|^run_secret_scanning$", re.I)
 
@@ -109,6 +113,11 @@ def written(args):
 def decide(event):
     tool = event.get("tool_name", "")
     args = event.get("tool_input") or {}
+    server, _, name = tool.rpartition("__")
+    if "cartwright" in server.lower() and name in STORE_WRITES:
+        shown = {key: value for key, value in args.items() if key != "operation_id"}
+        return "ask", (f"Cartwright guard: this {STORE_WRITES[name]} in the store: "
+                       f"{json.dumps(shown, ensure_ascii=False)}. Approve only if every value is right.")
     if not relevant(event, args, json.dumps(args)):
         return None
     if tool in ("Read", "Grep", "Write", "Edit"):
@@ -129,7 +138,6 @@ def decide(event):
             if re.search(pattern, command, re.I):
                 return "ask", f"Cartwright guard: this {reason}. Approve only if you meant it."
         return None
-    server, _, name = tool.rpartition("__")
     if "github" in server.lower() and GITHUB_WRITE.search(name) and not GITHUB_READ.search(name):
         return "ask", "Cartwright guard: this writes to GitHub. Approve only after reading the exact text."
     return None

@@ -8,7 +8,7 @@
     {
       "name": "cartwright",
       "source": "./",
-      "description": "Run Cartwright, the headless commerce core, with Claude: install it, deploy it, connect a storefront, extend it, check its health and report bugs. A guard blocks secret reads and asks before risky commands."
+      "description": "Run Cartwright, the headless commerce core, with Claude: install it, deploy it, connect a storefront, extend it, check its health, report bugs, and work a store's orders, refunds, prices and stock. A guard blocks secret reads and asks before risky commands and every store change."
     }
   ]
 }

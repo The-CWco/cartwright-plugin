@@ -3,7 +3,7 @@
 [Cartwright](https://github.com/boredompeaks/CartWright) is a headless commerce core for one store: a
 REST API, staff admin and background workers on Django and PostgreSQL. This plugin teaches Claude to
 install, deploy, connect, extend and check it, using the files in your own checkout as the source of
-truth. It does not manage a running store's products or orders for you.
+truth. Give it an API key and it can also work the store: orders, refunds, prices, stock and products.
 
 ## Try asking
 
@@ -12,6 +12,8 @@ truth. It does not manage a running store's products or orders for you.
 - "Why is checkout failing? Check my install."
 - "Connect my Next.js storefront to the cart and checkout API."
 - "Add a payment gateway adapter for my provider."
+- "Which paid orders haven't shipped yet?"
+- "Refund 250 on order ORD-2026-1A2B3C4D, the mug arrived broken."
 
 ## Install
 
@@ -29,10 +31,42 @@ Or keep the download installed:
 
 Needs Python 3.8+ as `python3` or `python` (scripts and guard).
 
+## Store tools
+
+Optional, and off until you connect a store. Needs Cartwright 1.1 or later.
+
+1. In your store's admin open **API keys** and create a key. Choose only what Claude may do. A key for
+   refunds needs a limit per refund and one for 24 hours. Try a `cw_test_` key first.
+2. In Claude Code run `/plugin configure cartwright@cartwright` and enter the store address and the key.
+   Never paste the key into the chat.
+
+| You can ask for | Key scope |
+| --- | --- |
+| Orders, one or a list | `orders.read` |
+| Products on sale | any |
+| Refund, in full or in part | `orders.read`, `refunds.create` |
+| Move an order to confirmed, shipped or delivered | `orders.read`, `orders.fulfill` |
+| Cancel an unpaid order | `orders.read`, `orders.cancel` |
+| Prices; new products; name, description, category | `products.write` |
+| Stock | `inventory.adjust` |
+
+Every change takes two steps. Claude first prepares it, which changes nothing, and shows you a summary.
+The second step asks for your approval and shows the order, amount or items. It sends only what was
+prepared, within 15 minutes. If the answer is lost, sending it again cannot do it twice.
+
+Not covered: deleting products (no tool can), variants of an existing product, products that are not on
+sale, coupons, returns, shipments and customers.
+
+**Unknown outcome.** When a request was sent and no answer came back, Claude resends the same one. After
+25 days, or if you changed the key meanwhile, it stops and asks you to look in the admin. Once you know
+what happened, delete the file named after the operation in the plugin's data folder
+(`~/.claude/plugins/data/`, under `operations`). Uninstalling the plugin can delete that folder, so finish
+such a request first.
+
 ## Skills
 
 `/cartwright:setup` quickstart · `deploy` · `extend` · `explain` · `connect` · `check` · `api` ·
-`storefront-ui` · `keys` · `bug`. Claude also picks them up from plain requests.
+`storefront-ui` · `keys` · `store` · `bug`. Claude also picks them up from plain requests.
 Rules for all of them: [agent-setup.md](agent-setup.md).
 
 ## Guard
@@ -40,7 +74,7 @@ Rules for all of them: [agent-setup.md](agent-setup.md).
 A `PreToolUse` hook, active in a Cartwright checkout or on calls that name Cartwright:
 - **blocks** reading or printing `.env` and container secrets, and live gateway keys in commands or files;
 - **asks** before releases, stops and restarts, migrations and data commands, database access, volume
-  or file deletion, remote commands, security probes and GitHub writes.
+  or file deletion, remote commands, security probes, GitHub writes, and every store change.
 
 It matches text, so it is a seat belt, not a sandbox: indirect commands (a script that opens `.env`,
 a variable holding the file name) get past it, and without Python it does not run. Keep Claude
@@ -56,12 +90,19 @@ detected: read the result before sending it.
 
 ## What runs, and privacy
 
-The plugin has no server, account, analytics or telemetry, and its authors receive nothing from your
-use of it.
+The plugin has no hosted service, account, analytics or telemetry, and its authors receive nothing from
+your use of it.
 
 - `scripts/guard.py` runs before tool calls. It reads the call locally and sends nothing.
 - `scripts/doctor.py` reads `.env` to report key names, the gateway key mode and unsafe settings, never
   secret values. It runs `docker compose ps` and requests `/health/` from the address you give.
+- `scripts/store_server.py` runs on your computer while Claude Code is open. It talks only to the store
+  address you set, over HTTPS (plain HTTP only for localhost), and does not follow redirects. Claude Code
+  keeps the key in its credential store; the tools never print or return it.
+- Orders hold personal data. The tools leave out the customer's name, email, phone and address, so Claude
+  sees the order number, items, amounts and statuses. The key itself could read more.
+- Prepared changes are saved in the plugin's data folder, readable only by you, and cleared after 30 days
+  unless their outcome is unknown. They hold order numbers, amounts and the reasons you give.
 - `scripts/api.py` and `scripts/redact.py` work only on local text.
 - Skills may have Claude run `docker`, `git`, `gh` and the checkout's scripts. A bug report goes to
   GitHub only after you have seen the text and said yes.
@@ -71,6 +112,7 @@ can hold personal data, so share only what is needed.
 
 ## Troubleshooting
 
+- Store tools do not appear: they start with `python3`, which must be on your PATH. See `/mcp`.
 - Guard never fires: check `python3 --version` (or `python`) is 3.8 or later.
 - A command is blocked that you meant: run it yourself in your own terminal.
 - `doctor.py` cannot list containers: start Docker and run it from a checkout with `docker-compose.yml`.
