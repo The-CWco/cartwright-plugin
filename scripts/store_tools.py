@@ -15,6 +15,7 @@ from store_api import NotSent, Refused, StoreError, Unknown
 from store_journal import RESEND_WITHIN, SEND_WITHIN
 
 NEXT_STEP = {"pending": "confirmed", "confirmed": "shipped", "shipped": "delivered"}
+REFUNDABLE = ("captured", "partially_refunded")
 REASONS = ["restock", "correction", "damage", "returned", "sale", "other"]
 
 ORDER_ROW = ("id", "order_number", "status", "payment_status", "fulfilment_status", "payment_method",
@@ -90,7 +91,7 @@ class Tools:
         amount = f"{Decimal(amount):.2f}"
         if Decimal(amount) == 0:
             raise StoreError("A refund needs an amount above zero.")
-        if found["payment_status"] not in ("captured", "partially_refunded"):
+        if found["payment_status"] not in REFUNDABLE:
             raise StoreError(f"Order {named(found)} has no refundable payment: it is '{found['payment_status']}'.")
         if Decimal(amount) > Decimal(found["total_amount"]):
             raise StoreError(f"{amount} is more than the order's total of {found['total_amount']}.")
@@ -98,7 +99,8 @@ class Tools:
             "issue_refund", [str(found["id"])], "POST", f"admin/orders/{found['id']}/refund/",
             {"amount": amount, "reason": reason},
             {"order_number": named(found), "amount": amount, "currency": found["currency"], "reason": reason},
-            f"Refund {amount} {found['currency']} on order {named(found)}, whose total was {found['total_amount']}.",
+            f"Refund {amount} {found['currency']} on order {named(found)}, whose total was {found['total_amount']}."
+            + (" Part of it was refunded before." if found["payment_status"] == "partially_refunded" else ""),
         )
 
     def prepare_fulfil(self, order, to_status):
@@ -116,6 +118,8 @@ class Tools:
 
     def prepare_cancel(self, order):
         found = self._order(order)
+        if found["payment_status"] in REFUNDABLE:
+            raise StoreError(f"Order {named(found)} is paid, so it is refunded, not cancelled.")
         return self._prepare(
             "cancel_order", [str(found["id"])], "POST", f"admin/orders/{found['id']}/cancel/", {},
             {"order_number": named(found)},
@@ -185,15 +189,16 @@ class Tools:
         )
 
     def _prepare(self, tool, targets, method, path, body, confirm, summary):
-        stuck = self.journal.unfinished(self.store.base, tool, targets)
-        if stuck:
-            raise StoreError(
-                "An earlier request like this was sent and its outcome is not known, so a new one could do it twice. "
-                f"Call {tool} again with exactly these values, which resends it safely: "
-                + json.dumps(dict(stuck["confirm"], operation_id=stuck["id"]))
-            )
-        record = self.journal.create(store=self.store.base, key_hash=self._key_hash(), kind=tool, targets=targets,
-                                     method=method, path=path, body=body, confirm=confirm)
+        with self.journal.locked():
+            stuck = self.journal.unfinished(self.store.base, tool, targets)
+            if stuck:
+                raise StoreError(
+                    "An earlier request like this was sent and its outcome is not known, so a new one could do it "
+                    f"twice. Call {tool} again with exactly these values, which resends it safely: "
+                    + json.dumps(dict(stuck["confirm"], operation_id=stuck["id"]))
+                )
+            record = self.journal.create(store=self.store.base, key_hash=self._key_hash(), kind=tool, targets=targets,
+                                         method=method, path=path, body=body, confirm=confirm)
         return {
             "nothing_changed_yet": True,
             "store": f"{self.store.base} ({self.store.mode} payments)",
@@ -209,6 +214,11 @@ class Tools:
     # Second step of a write
 
     def commit(self, tool, operation_id, **confirm):
+        # Held while sending too: a second call then finds how the first one ended.
+        with self.journal.locked():
+            return self._commit(tool, operation_id, confirm)
+
+    def _commit(self, tool, operation_id, confirm):
         record = self.journal.load(operation_id)
         if record["kind"] != tool or record["store"] != self.store.base:
             raise StoreError(f"That operation was prepared for {record['kind']} on {record['store']}, not for this.")
@@ -219,6 +229,8 @@ class Tools:
             return dict(record["result"], already_done=True)
         if record["state"] == "refused":
             raise StoreError("The store refused this operation. Prepare a new one.")
+        if record["state"] == "replaced":
+            raise StoreError("A newer one was prepared for the same thing, so this one was not sent. Use the newer one.")
         self._check_age(record)
         first = record["state"] == "prepared"
         # Saved before sending: a crash from here on leaves "sent", never "prepared".

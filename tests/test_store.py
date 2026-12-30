@@ -239,6 +239,25 @@ class WriteTests(StoreCase):
                 first, second = self.writes()
                 self.assertEqual((first[2], first[3]["Idempotency-Key"]), (second[2], second[3]["Idempotency-Key"]))
 
+    def test_only_the_last_one_prepared_can_be_sent(self):
+        first, second = self.prepared(), self.prepared()
+        self.assertIn("newer one", self.refused("issue_refund", **first))
+        self.server.writes = [(201, RECEIPT)]
+        self.ok("issue_refund", **second)
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_simultaneous_calls_send_once(self):
+        arguments = self.prepared()
+        self.server.writes = [(201, RECEIPT)]
+        answers = []
+        calls = [threading.Thread(target=lambda: answers.append(self.call("issue_refund", **arguments))) for _ in range(5)]
+        for call in calls:
+            call.start()
+        for call in calls:
+            call.join()
+        self.assertEqual([failed for failed, _ in answers], [False] * 5)
+        self.assertEqual(len(self.writes()), 1)
+
     def test_it_is_marked_sent_before_it_is_sent(self):
         arguments = self.prepared()
         with mock.patch.object(store_api.Store, "write", side_effect=KeyboardInterrupt):
@@ -320,6 +339,14 @@ class WriteTests(StoreCase):
         self.prepared()
         self.assertEqual(len(list((Path(self.env["CLAUDE_PLUGIN_DATA"]) / "operations").glob("*.json"))), 2)
 
+    def test_a_paid_order_is_not_cancelled(self):
+        self.assertIn("refunded, not cancelled", self.refused("prepare_cancel", order="7"))
+
+    def test_records_never_land_in_the_working_folder(self):
+        for folder in ("${CLAUDE_PLUGIN_DATA}", "data", ""):
+            self.env["CLAUDE_PLUGIN_DATA"] = folder
+            self.assertIn("no data folder", self.refused("prepare_refund", **REFUND))
+
     def test_refunds_that_cannot_be_right(self):
         self.assertIn("above zero", self.refused("prepare_refund", **dict(REFUND, amount="0.00")))
         self.assertIn("more than", self.refused("prepare_refund", **dict(REFUND, amount="900.01")))
@@ -382,6 +409,11 @@ class GuardAndProtocolTests(unittest.TestCase):
             self.assertIn("250.00", reason)
         for name in [*READ, *PREPARE]:
             self.assertIsNone(guard.decide({"tool_name": f"mcp__plugin_cartwright_store__{name}", "tool_input": {}, "cwd": "/"}))
+
+    def test_the_approval_shows_hidden_characters(self):
+        event = {"tool_name": "mcp__plugin_cartwright_store__adjust_stock", "cwd": "/",
+                 "tool_input": {"items": [{"variant": "S\u202e\u0915\u094d\u200d"}]}}
+        self.assertIn("S[U+202E]\u0915\u094d\u200d", guard.decide(event)[1])
 
     def test_no_tool_deletes(self):
         self.assertFalse([name for name in [*READ, *PREPARE, *COMMIT] if "delete" in name or "remove" in name])

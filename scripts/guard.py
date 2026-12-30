@@ -12,6 +12,8 @@ import os
 import re
 import sys
 
+from hidden import reveal
+
 ENV_FILE = r"(?<![\w.])\.env(?!\.(?:example|reference|local\.example)(?![\w.-]))(?:\.[\w-]+)*(?![\w.])"
 LIVE_KEY = r"rzp_live_[A-Za-z0-9]{6,}"
 # Start of a command: line start, after ; & | ( or `, optionally behind a wrapper.
@@ -117,7 +119,7 @@ def decide(event):
     if "cartwright" in server.lower() and name in STORE_WRITES:
         shown = {key: value for key, value in args.items() if key != "operation_id"}
         return "ask", (f"Cartwright guard: this {STORE_WRITES[name]} in the store: "
-                       f"{json.dumps(shown, ensure_ascii=False)}. Approve only if every value is right.")
+                       f"{reveal(json.dumps(shown, ensure_ascii=False))}. Approve only if every value is right.")
     if not relevant(event, args, json.dumps(args)):
         return None
     if tool in ("Read", "Grep", "Write", "Edit"):

@@ -9,9 +9,16 @@ import os
 import tempfile
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from store_api import StoreError
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
 
 SEND_WITHIN = 15 * 60
 # The store forgets a key after 30 days; a resend after that would run twice.
@@ -21,13 +28,35 @@ KEEP = 30 * 24 * 3600
 
 class Journal:
     def __init__(self, folder):
-        if not folder:
+        if not folder or not Path(folder).is_absolute():
             raise StoreError("Claude Code gave this plugin no data folder, so nothing can be prepared safely.")
         self.folder = Path(folder) / "operations"
 
-    def create(self, **fields):
+    @contextmanager
+    def locked(self):
+        """One session at a time, so none acts on a record another is changing."""
         self.folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with open(self.folder / "lock", "a+b") as file:
+            if fcntl:
+                fcntl.flock(file, fcntl.LOCK_EX)
+            else:
+                file.seek(0)
+                try:
+                    msvcrt.locking(file.fileno(), msvcrt.LK_LOCK, 1)
+                except OSError:
+                    raise StoreError("Another session is sending a change. Nothing was sent; try again.") from None
+            try:
+                yield
+            finally:
+                if not fcntl:
+                    file.seek(0)
+                    msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
+
+    def create(self, **fields):
+        """A new operation. It replaces unsent ones for the same thing, so only the last can be sent."""
         self._purge()
+        for earlier in self._matching("prepared", fields["store"], fields["kind"], fields["targets"]):
+            self.save(dict(earlier, state="replaced"))
         operation = str(uuid.uuid4())
         record = dict(fields, id=operation, key=f"agent:{operation}", state="prepared", created=time.time())
         self.save(record)
@@ -55,11 +84,13 @@ class Journal:
 
     def unfinished(self, store, kind, targets):
         """A sent operation on any of ``targets`` whose outcome is unknown."""
+        return next(self._matching("sent", store, kind, targets), None)
+
+    def _matching(self, state, store, kind, targets):
         for record in self._records():
-            if (record["state"] == "sent" and record["store"] == store and record["kind"] == kind
+            if (record["state"] == state and record["store"] == store and record["kind"] == kind
                     and set(record["targets"]) & set(targets)):
-                return record
-        return None
+                yield record
 
     def _records(self):
         for path in sorted(self.folder.glob("*.json")) if self.folder.is_dir() else ():
