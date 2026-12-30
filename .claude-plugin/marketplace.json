@@ -1,0 +1,14 @@
+{
+  "name": "cartwright",
+  "description": "Claude Code plugin for the Cartwright commerce core",
+  "owner": {
+    "name": "boredompeaks"
+  },
+  "plugins": [
+    {
+      "name": "cartwright",
+      "source": "./",
+      "description": "Run Cartwright, the headless commerce core, with Claude: install it, deploy it, connect a storefront, extend it, check its health and report bugs. A guard blocks secret reads and asks before risky commands."
+    }
+  ]
+}
