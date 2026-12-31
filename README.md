@@ -33,7 +33,8 @@ Needs Python 3.8+ as `python3` or `python` (scripts and guard).
 
 ## Store tools
 
-Optional, and off until you connect a store. Needs Cartwright 1.1 or later.
+Optional, and off until you connect a store. Needs Cartwright 1.1 or later, and Claude Code 2.1.295 or later
+to change anything.
 
 1. In your store's admin open **API keys** and create a key. Choose only what Claude may do. A key for
    refunds needs a limit per refund and one for 24 hours. Try a `cw_test_` key first.
@@ -57,6 +58,7 @@ prepared, within 15 minutes. If the answer is lost, sending it again cannot do i
 A refund on its way is not paid yet: do not refund the order again. The store accepted it and the payment
 gateway is still working on it. Ask Claude to check on it: it sends the same request with the same key,
 after your approval, and until it is paid or refused no other refund can be prepared for that order here.
+Uninstalling the plugin deletes its records, so finish open refunds first.
 
 Not covered: deleting products (no tool can), variants of an existing product, products that are not on
 sale, coupons, returns, shipments and customers.
@@ -64,8 +66,7 @@ sale, coupons, returns, shipments and customers.
 **Unknown outcome.** When a request was sent and no answer came back, Claude resends the same one. After
 25 days, or if you changed the key meanwhile, it stops and asks you to look in the admin. Once you know
 what happened, delete the file named after the operation in the plugin's data folder
-(`~/.claude/plugins/data/`, under `operations`). Uninstalling the plugin can delete that folder, so finish
-such a request first.
+(`~/.claude/plugins/data/`, under `operations`).
 
 ## Skills
 
@@ -84,10 +85,10 @@ It matches text, so it is a seat belt, not a sandbox: indirect commands (a scrip
 a variable holding the file name) get past it, and without Python it cannot check anything. Keep Claude
 Code's own permission prompts on.
 
-**Store changes need the guard.** On Claude Code 2.1.295 or later, a guard that crashes, times out or
-cannot start blocks the six tools that change the store. Older versions let such a call through, so the
-store server also refuses to send a change the guard did not ask about, on every version. With hooks
-turned off (`disableAllHooks`), no store change is sent.
+**Store changes** need Claude Code 2.1.295 or later: the store server refuses them from older versions. A
+guard that crashes, times out or cannot start blocks the six tools that change the store. The server also
+refuses a change the guard never asked about, which covers a guard that fails or is switched off. It cannot
+tell what you answered: your yes or no to the approval question is the real protection.
 
 ## Redaction
 

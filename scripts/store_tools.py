@@ -237,7 +237,7 @@ class Tools:
         if record["state"] == "replaced":
             raise StoreError("A newer one was prepared for the same thing, so this one was not sent. Use the newer one.")
         self._check_age(record)
-        # A hook that crashed or timed out lets the call through on Claude Code older than 2.1.295.
+        # A guard that is switched off, or not this plugin's host, must not leave the send unasked.
         if not self.journal.take_asked(operation_id):
             raise StoreError("The plugin's approval check did not run for this call, so nothing was sent. The user "
                              "looks at 'Guard' in the plugin's README, then call this again.")

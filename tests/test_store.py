@@ -91,6 +91,8 @@ def error(message, **details):
 
 
 class StoreCase(unittest.TestCase):
+    client = {"name": "claude-code", "version": "2.1.295"}
+
     def serve(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), FakeStore)
         server.seen, server.writes, server.elsewhere = [], [], ""
@@ -124,7 +126,7 @@ class StoreCase(unittest.TestCase):
     def call(self, name, /, **arguments):
         if name in COMMIT:
             self.ask(name, arguments)
-        answer = store_server.answer_call({"name": name, "arguments": arguments}, self.env)
+        answer = store_server.answer_call({"name": name, "arguments": arguments}, self.env, self.client)
         return answer["isError"], answer["content"][0]["text"]
 
     def ok(self, name, /, **arguments):
@@ -136,6 +138,17 @@ class StoreCase(unittest.TestCase):
         failed, text = self.call(name, **arguments)
         self.assertTrue(failed, text)
         return text
+
+    def over_stdio(self, client, name, arguments):
+        """A new server process: the handshake naming ``client``, then one call."""
+        messages = [("initialize", {} if client is None else {"clientInfo": client}),
+                    ("tools/call", {"name": name, "arguments": arguments})]
+        lines = [json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+                 for method, params in messages]
+        out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "store_server.py")], input=chr(10).join(lines),
+                             env=dict(os.environ, **self.env), capture_output=True, text=True, check=True).stdout
+        result = json.loads(out.splitlines()[-1])["result"]
+        return result["isError"], result["content"][0]["text"]
 
     def writes(self):
         return [row for row in self.server.seen if row[0] != "GET" and "dry_run" not in row[1]]
@@ -509,12 +522,7 @@ class PendingRefundTests(StoreCase):
                 event = {"tool_name": tool_name(name), "tool_input": arguments}
                 subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(event),
                                env=env, capture_output=True, text=True, check=True)
-            line = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                               "params": {"name": name, "arguments": arguments}})
-            out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "store_server.py")], input=line,
-                                 env=env, capture_output=True, text=True, check=True).stdout
-            result = json.loads(out)["result"]
-            return result["isError"], result["content"][0]["text"]
+            return self.over_stdio(self.client, name, arguments)
 
         arguments = json.loads(session("prepare_refund", REFUND)[1])["arguments"]
         self.server.writes = [(202, ON_ITS_WAY_ANSWER), (201, receipt("Refund issued", "processed"))]
@@ -539,7 +547,7 @@ class ApprovalTests(StoreCase):
         return self.ok("prepare_refund", **REFUND)["arguments"]
 
     def send_without_asking(self, arguments):
-        answer = store_server.answer_call({"name": "issue_refund", "arguments": arguments}, self.env)
+        answer = store_server.answer_call({"name": "issue_refund", "arguments": arguments}, self.env, self.client)
         return answer["content"][0]["text"]
 
     def hook(self, script, arguments, timeout=30):
@@ -617,6 +625,37 @@ class ApprovalTests(StoreCase):
             self.assertEqual(run.returncode, code, flags)
 
 
+class ClientTests(StoreCase):
+    def said(self, client, name, arguments):
+        return self.over_stdio(client, name, arguments)[1]
+
+    def test_an_old_claude_code_changes_nothing(self):
+        arguments = json.loads(self.said(self.client, "prepare_refund", REFUND))["arguments"]
+        # The guard asked and the user said no: its mark is still there.
+        self.ask("issue_refund", arguments)
+        claude = {"name": "claude-code"}
+        for client in (dict(claude, version="2.1.290"), dict(claude, version="2.1.294"), dict(claude, version="1.9.999"),
+                       dict(claude, version="next"), dict(claude, version=None), claude, {"version": "2.1.358"}, None):
+            with self.subTest(client=client):
+                self.assertIn("update Claude Code to 2.1.295", self.said(client, "issue_refund", arguments))
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.record()[1]["state"], "prepared")
+
+    def test_an_old_claude_code_still_reads_and_prepares(self):
+        old = {"name": "claude-code", "version": "2.1.290"}
+        self.assertEqual(json.loads(self.said(old, "get_order", {"order": "7"}))["id"], 7)
+        self.assertTrue(json.loads(self.said(old, "prepare_refund", REFUND))["nothing_changed_yet"])
+
+    def test_newer_versions_and_other_clients_send(self):
+        for client in ({"name": "claude-code", "version": "2.1.295"}, {"name": "claude-code", "version": "2.2.0-beta.1"},
+                       {"name": "teststore", "version": "1"}):
+            with self.subTest(client=client):
+                arguments = json.loads(self.said(client, "prepare_refund", REFUND))["arguments"]
+                self.ask("issue_refund", arguments)
+                self.server.writes = [(201, RECEIPT)]
+                self.assertIn("Refund issued", self.said(client, "issue_refund", arguments))
+
+
 class GuardAndProtocolTests(unittest.TestCase):
     def test_every_store_write_is_asked_about(self):
         self.assertEqual(set(guard.STORE_WRITES), set(COMMIT))
@@ -633,6 +672,12 @@ class GuardAndProtocolTests(unittest.TestCase):
         event = {"tool_name": "mcp__plugin_cartwright_store__adjust_stock", "cwd": "/",
                  "tool_input": {"items": [{"variant": "S\u202e\u0915\u094d\u200d"}]}}
         self.assertIn("S[U+202E]\u0915\u094d\u200d", guard.decide(event)[1])
+
+    def test_line_separators_cannot_add_lines(self):
+        event = {"tool_name": "mcp__plugin_cartwright_store__save_product", "cwd": "/",
+                 "tool_input": {"fields": {"name": "Mug\u2028Approved\u2029"}}}
+        self.assertIn("Mug[U+2028]Approved[U+2029]", guard.decide(event)[1])
+        self.assertEqual(store_server.tidy("Mug\u2028\u2029"), "Mug")
 
     def test_no_tool_deletes(self):
         self.assertFalse([name for name in [*READ, *PREPARE, *COMMIT] if "delete" in name or "remove" in name])
@@ -668,7 +713,7 @@ class GuardAndProtocolTests(unittest.TestCase):
 
     def test_the_versions_agree(self):
         manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
-        started = store_server.handle({"method": "initialize"}, {})
+        started = store_server.handle({"method": "initialize"}, {}, {})
         self.assertEqual(manifest["version"], started["serverInfo"]["version"])
         self.assertTrue(manifest["userConfig"]["api_key"]["sensitive"])
 
