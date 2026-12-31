@@ -1,0 +1,52 @@
+# A throwaway Cartwright, apart from any store you already run: its own project,
+# database, port and secrets. Started by teststore.py.
+name: cartwright-teststore
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: teststore
+      POSTGRES_DB: teststore
+      POSTGRES_PASSWORD: ${TESTSTORE_SECRET:?}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -q -U teststore -d teststore"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  backend:
+    build:
+      context: ${TESTSTORE_CHECKOUT:?}/backend
+    image: cartwright-teststore:latest
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    environment:
+      DATABASE_URL: postgres://teststore:${TESTSTORE_SECRET:?}@db:5432/teststore?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/0
+      DJANGO_ENV: local
+      DJANGO_SECRET_KEY: ${TESTSTORE_SECRET:?}
+      TOTP_ENCRYPTION_KEY: ${TESTSTORE_TOTP_KEY:?}
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1
+      CSRF_TRUSTED_ORIGINS: http://localhost:${TESTSTORE_PORT:?}
+      CORS_ALLOWED_ORIGINS: http://localhost:${TESTSTORE_PORT:?}
+      FRONTEND_URL: http://localhost:${TESTSTORE_PORT:?}
+      SECURE_SSL_REDIRECT: "false"
+      SECURE_HSTS_SECONDS: "0"
+      NUM_PROXIES: "0"
+      EMAIL_BACKEND: django.core.mail.backends.console.EmailBackend
+      RAZORPAY_KEY_ID: rzp_test_teststore
+      RAZORPAY_KEY_SECRET: ${TESTSTORE_SECRET:?}
+      PAYMENT_PROVIDER_ADAPTER: fake_gateway.FakeGateway
+    ports:
+      - "127.0.0.1:${TESTSTORE_PORT:?}:8000"
+    volumes:
+      - ./fake_gateway.py:/app/fake_gateway.py:ro
