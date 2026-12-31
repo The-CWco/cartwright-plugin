@@ -30,11 +30,12 @@ def tidy(value):
 
 
 def listing():
-    for group, hints in ((READ, {"readOnlyHint": True}),
+    for group, hints in ((READ, {"readOnlyHint": True, "destructiveHint": False}),
                          (PREPARE, {"readOnlyHint": False, "destructiveHint": False}),
                          (COMMIT, {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True})):
         for name, (description, rule) in group.items():
-            yield {"name": name, "description": description, "inputSchema": rule, "annotations": hints}
+            yield {"name": name, "description": description, "inputSchema": rule,
+                   "annotations": {"title": name.replace("_", " ").capitalize(), **hints}}
 
 
 def call(name, arguments, environ):

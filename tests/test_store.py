@@ -433,6 +433,14 @@ class GuardAndProtocolTests(unittest.TestCase):
         self.assertEqual(replies[4]["error"]["code"], -32601)
         self.assertTrue(replies[5]["result"]["isError"])
 
+    def test_every_tool_says_what_it_does_to_the_store(self):
+        # Anthropic's directory requires a title and both hints on every tool.
+        for tool in store_server.listing():
+            hints = tool["annotations"]
+            self.assertTrue(hints["title"])
+            self.assertEqual((hints["readOnlyHint"], hints["destructiveHint"]),
+                             (tool["name"] in READ, tool["name"] in COMMIT), tool["name"])
+
     def test_the_versions_agree(self):
         manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
         started = store_server.handle({"method": "initialize"}, {})

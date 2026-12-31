@@ -17,7 +17,7 @@ truth. Give it an API key and it can also work the store: orders, refunds, price
 
 ## Install
 
-    claude plugin marketplace add boredompeaks/cartwright-plugin
+    claude plugin marketplace add The-CWco/cartwright-plugin
     claude plugin install cartwright@cartwright
 
 From a download: unzip, then load it for one session:

@@ -4,9 +4,15 @@
   "version": "0.4.0",
   "description": "Run Cartwright, the headless commerce core, with Claude: install it, deploy it, connect a storefront, extend it, check its health, report bugs, and work a store's orders, refunds, prices and stock. A guard blocks secret reads and asks before risky commands and every store change.",
   "author": {
-    "name": "boredompeaks"
+    "name": "The-CWco",
+    "url": "https://github.com/The-CWco"
   },
   "homepage": "https://github.com/boredompeaks/CartWright",
+  "repository": "https://github.com/The-CWco/cartwright-plugin",
+  "icon": "./.claude-plugin/icon.png",
+  "documentationUrl": "https://github.com/The-CWco/cartwright-plugin#readme",
+  "supportUrl": "https://github.com/boredompeaks/CartWright/issues",
+  "privacyPolicyUrl": "https://github.com/The-CWco/cartwright-plugin#what-runs-and-privacy",
   "license": "MIT",
   "keywords": [
     "commerce",
