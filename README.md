@@ -125,6 +125,19 @@ vulnerability" on that repository's Security tab, not a public issue.
 This plugin is MIT licensed: see [LICENSE](LICENSE). Cartwright itself is under the Business Source
 License 1.1; this licence does not change that.
 
+## Test store
+
+To try every store tool without a real store or real money, with Docker and a CartWright 1.1 checkout:
+
+    python3 teststore/teststore.py up /path/to/CartWright
+    python3 teststore/teststore.py down
+
+`up` builds Cartwright from your checkout and starts it on `http://localhost:8010`, apart from any store you
+already run, with its own database and a payment gateway that moves no money. It adds six products and works
+some of the seven sample orders through this plugin's own store tools, then prints a test key for
+`/plugin configure`. The orders themselves go straight into its database, because no tool creates orders.
+Each `up` starts from an empty store; `down` deletes it. Nothing else in the plugin runs this.
+
 ## Tests
 
     CARTWRIGHT_CHECKOUT=/path/to/CartWright python3 -m unittest discover -s tests
