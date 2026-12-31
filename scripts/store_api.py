@@ -28,9 +28,12 @@ class Unknown(StoreError):
 class Refused(StoreError):
     """The store answered 4xx. ``undecided`` when it never judged the request itself."""
 
-    def __init__(self, status, message, busy=False):
+    def __init__(self, status, message, busy=False, code=None):
         super().__init__(f"The store refused this ({status}): {message}")
         self.undecided = busy or status in (401, 403, 404, 429)
+        # Newer stores name the cause in ``code``; 1.1 says it only in the text.
+        self.moved_nothing = (code in ("refund_failed", "refund_attempt_closed")
+                              or "no money moved" in " ".join(message.split()))
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -64,7 +67,7 @@ def _refusal(status, raw):
     details = body.get("details") or {}
     message = body["error"] + (f" {json.dumps(details)}" if details else "")
     # A lock timeout: another request may still be at work on the same row.
-    return Refused(status, message, busy=isinstance(details, dict) and "sqlstate" in details)
+    return Refused(status, message, busy=isinstance(details, dict) and "sqlstate" in details, code=body.get("code"))
 
 
 class Store:

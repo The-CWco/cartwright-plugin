@@ -36,7 +36,7 @@ class Mcp:
     """The plugin's MCP server, started and called the way Claude Code does it."""
 
     def __init__(self, url, key, data):
-        env = dict(os.environ, CARTWRIGHT_API_URL=url, CARTWRIGHT_API_KEY=key, CLAUDE_PLUGIN_DATA=data)
+        self.env = env = dict(os.environ, CARTWRIGHT_API_URL=url, CARTWRIGHT_API_KEY=key, CLAUDE_PLUGIN_DATA=data)
         self.server = subprocess.Popen(
             [sys.executable, str(HERE.parent / "scripts" / "store_server.py")], env=env, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, encoding="utf-8", bufsize=1)
@@ -58,6 +58,10 @@ class Mcp:
     def change(self, prepare, commit, /, **arguments):
         """Both steps of a change. The approval prompt between them is Claude Code's."""
         prepared = self.tool(prepare, **arguments)
+        # The server sends only what the guard asked about, as it does under Claude Code.
+        event = {"tool_name": f"mcp__plugin_cartwright_store__{commit}", "tool_input": prepared["arguments"]}
+        subprocess.run([sys.executable, str(HERE.parent / "scripts" / "guard.py")], input=json.dumps(event),
+                       env=self.env, stdout=subprocess.DEVNULL, check=True, encoding="utf-8")
         self.tool(commit, **prepared["arguments"])
         summary = prepared["summary"]
         print("  " + (summary if isinstance(summary, str) else "; ".join(summary)))

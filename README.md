@@ -33,7 +33,8 @@ Needs Python 3.8+ as `python3` or `python` (scripts and guard).
 
 ## Store tools
 
-Optional, and off until you connect a store. Needs Cartwright 1.1 or later.
+Optional, and off until you connect a store. Needs Cartwright 1.1 or later, and Claude Code 2.1.295 or later
+to change anything.
 
 1. In your store's admin open **API keys** and create a key. Choose only what Claude may do. A key for
    refunds needs a limit per refund and one for 24 hours. Try a `cw_test_` key first.
@@ -54,14 +55,18 @@ Every change takes two steps. Claude first prepares it, which changes nothing, a
 The second step asks for your approval and shows the order, amount or items. It sends only what was
 prepared, within 15 minutes. If the answer is lost, sending it again cannot do it twice.
 
+A refund on its way is not paid yet: do not refund the order again. The store accepted it and the payment
+gateway is still working on it. Ask Claude to check on it: it sends the same request with the same key,
+after your approval, and until it is paid or refused no other refund can be prepared for that order here.
+Uninstalling the plugin deletes its records, so finish open refunds first.
+
 Not covered: deleting products (no tool can), variants of an existing product, products that are not on
 sale, coupons, returns, shipments and customers.
 
 **Unknown outcome.** When a request was sent and no answer came back, Claude resends the same one. After
 25 days, or if you changed the key meanwhile, it stops and asks you to look in the admin. Once you know
 what happened, delete the file named after the operation in the plugin's data folder
-(`~/.claude/plugins/data/`, under `operations`). Uninstalling the plugin can delete that folder, so finish
-such a request first.
+(`~/.claude/plugins/data/`, under `operations`).
 
 ## Skills
 
@@ -77,8 +82,13 @@ A `PreToolUse` hook, active in a Cartwright checkout or on calls that name Cartw
   or file deletion, remote commands, security probes, GitHub writes, and every store change.
 
 It matches text, so it is a seat belt, not a sandbox: indirect commands (a script that opens `.env`,
-a variable holding the file name) get past it, and without Python it does not run. Keep Claude
+a variable holding the file name) get past it, and without Python it cannot check anything. Keep Claude
 Code's own permission prompts on.
+
+**Store changes** need Claude Code 2.1.295 or later: the store server refuses them from older versions. A
+guard that crashes, times out or cannot start blocks the six tools that change the store. The server also
+refuses a change the guard never asked about, which covers a guard that fails or is switched off. It cannot
+tell what you answered: your yes or no to the approval question is the real protection.
 
 ## Redaction
 
@@ -93,7 +103,8 @@ detected: read the result before sending it.
 The plugin has no hosted service, account, analytics or telemetry, and its authors receive nothing from
 your use of it.
 
-- `scripts/guard.py` runs before tool calls. It reads the call locally and sends nothing.
+- `scripts/guard.py` runs before tool calls. It reads the call, and for a store change the prepared record,
+  locally and sends nothing.
 - `scripts/doctor.py` reads `.env` to report key names, the gateway key mode and unsafe settings, never
   secret values. It runs `docker compose ps` and requests `/health/` from the address you give.
 - `scripts/store_server.py` runs on your computer while Claude Code is open. It talks only to the store
@@ -102,7 +113,8 @@ your use of it.
 - Orders hold personal data. The tools leave out the customer's name, email, phone and address, so Claude
   sees the order number, items, amounts and statuses. The key itself could read more.
 - Prepared changes are saved in the plugin's data folder, readable only by you, and cleared after 30 days
-  unless their outcome is unknown. They hold order numbers, amounts and the reasons you give.
+  unless their outcome is unknown or a refund is still on its way. They hold order numbers, amounts, the
+  reasons you give and the summary you were shown.
 - `scripts/api.py` and `scripts/redact.py` work only on local text.
 - Skills may have Claude run `docker`, `git`, `gh` and the checkout's scripts. A bug report goes to
   GitHub only after you have seen the text and said yes.
@@ -114,6 +126,8 @@ can hold personal data, so share only what is needed.
 
 - Store tools do not appear: they start with `python3`, which must be on your PATH. See `/mcp`.
 - Guard never fires: check `python3 --version` (or `python`) is 3.8 or later.
+- "The plugin's approval check did not run": see that Python is 3.8 or later, hooks are not turned off, and
+  `claude --debug` shows no error from `guard.py`. Then ask for the same change again.
 - A command is blocked that you meant: run it yourself in your own terminal.
 - `doctor.py` cannot list containers: start Docker and run it from a checkout with `docker-compose.yml`.
 

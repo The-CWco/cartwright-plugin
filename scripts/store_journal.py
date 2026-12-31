@@ -77,13 +77,37 @@ class Journal:
 
     def load(self, operation):
         try:
-            name = str(uuid.UUID(operation))
-            return json.loads((self.folder / f"{name}.json").read_text(encoding="utf-8"))
+            return self._read(self.folder / f"{uuid.UUID(operation)}.json")
         except (ValueError, OSError):
             raise StoreError("No such operation. Prepare it first.") from None
 
+    def mark_asked(self, operation):
+        """The guard's note that it put this operation's approval question."""
+        self._asked(operation).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._asked(operation).touch()
+
+    def take_asked(self, operation):
+        """Whether the guard asked since the last send. One question covers one send."""
+        try:
+            self._asked(operation).unlink()
+        except FileNotFoundError:
+            return False
+        return True
+
+    def _asked(self, operation):
+        return self.folder / f"{uuid.UUID(operation)}.asked"
+
+    @staticmethod
+    def _read(path):
+        record = json.loads(path.read_text(encoding="utf-8"))
+        # 0.4.0 saved a refund the gateway was still working on as finished.
+        if (record["state"] == "done" and record["kind"] == "issue_refund"
+                and record.get("result", {}).get("refund", {}).get("status") == "pending"):
+            record["state"] = "sent"
+        return record
+
     def unfinished(self, store, kind, targets):
-        """A sent operation on any of ``targets`` whose outcome is unknown."""
+        """A sent operation on any of ``targets`` that has not ended."""
         return next(self._matching("sent", store, kind, targets), None)
 
     def _matching(self, state, store, kind, targets):
@@ -95,7 +119,7 @@ class Journal:
     def _records(self):
         for path in sorted(self.folder.glob("*.json")) if self.folder.is_dir() else ():
             try:
-                yield json.loads(path.read_text(encoding="utf-8"))
+                yield self._read(path)
             except FileNotFoundError:
                 continue  # another session just cleared it
             except ValueError:
@@ -104,7 +128,8 @@ class Journal:
     def _purge(self):
         for record in self._records():
             if record["state"] != "sent" and time.time() - record["created"] > KEEP:
-                try:
-                    (self.folder / f"{record['id']}.json").unlink()
-                except FileNotFoundError:
-                    pass
+                for suffix in ("json", "asked"):
+                    try:
+                        (self.folder / f"{record['id']}.{suffix}").unlink()
+                    except FileNotFoundError:
+                        pass
