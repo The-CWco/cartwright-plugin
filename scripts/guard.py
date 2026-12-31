@@ -5,6 +5,9 @@ Pattern matching over the tool input. It catches the ordinary spellings of a
 risky step; it is not a sandbox and a determined command can get past it.
 Active only inside a Cartwright checkout, or when the call names Cartwright;
 always for the store tools that change something.
+
+With --store-write it is the second hook on those tools, which Claude Code
+blocks if it fails, so there it must not turn its own fault into a question.
 """
 
 import json
@@ -71,6 +74,35 @@ GITHUB_WRITE = re.compile(r"(write|create|update|add|merge|push|fork|delete|assi
 GITHUB_READ = re.compile(r"^(get|list|search)_|_read$|^run_secret_scanning$", re.I)
 
 
+def store_question(name, args):
+    """The approval question for a store write, with what was prepared beside what is being sent."""
+    from store_api import StoreError
+    from store_journal import Journal
+
+    shown = {key: value for key, value in args.items() if key != "operation_id"}
+    try:
+        journal = Journal(os.environ.get("CLAUDE_PLUGIN_DATA"))
+        record = journal.load(str(args.get("operation_id")))
+    except StoreError:
+        record = {}
+    parts = [f"Cartwright guard: this {STORE_WRITES[name]} in the store."]
+    if record:
+        mode = f"{record['mode']} payments" if record.get("mode") else "payment mode not recorded"
+        parts.append(f"Store: {record['store']} ({mode}).")
+        if "summary" in record:
+            parts.append(f"Prepared: {json.dumps(record['summary'], ensure_ascii=False)}.")
+        if record["state"] == "sent" and "result" in record:
+            parts.append("This checks on a refund already on its way; it is not a new refund.")
+        elif record["state"] == "sent":
+            parts.append("This was sent before with no clear answer. It sends the same request with the same key: "
+                         "if the first one never arrived, this one takes effect.")
+        journal.mark_asked(record["id"])
+    else:
+        parts.append("The prepared record could not be read, so the store and the old values are not known.")
+    parts.append(f"Sending: {json.dumps(shown, ensure_ascii=False)}. Approve only if every value is right.")
+    return reveal(" ".join(parts))
+
+
 def in_cartwright(path):
     path = os.path.abspath(path or ".")
     while True:
@@ -117,9 +149,7 @@ def decide(event):
     args = event.get("tool_input") or {}
     server, _, name = tool.rpartition("__")
     if "cartwright" in server.lower() and name in STORE_WRITES:
-        shown = {key: value for key, value in args.items() if key != "operation_id"}
-        return "ask", (f"Cartwright guard: this {STORE_WRITES[name]} in the store: "
-                       f"{reveal(json.dumps(shown, ensure_ascii=False))}. Approve only if every value is right.")
+        return "ask", store_question(name, args)
     if not relevant(event, args, json.dumps(args)):
         return None
     if tool in ("Read", "Grep", "Write", "Edit"):
@@ -149,6 +179,8 @@ def main():
     try:
         verdict = decide(json.load(sys.stdin))
     except Exception as error:  # a broken guard must not pass silently
+        if "--store-write" in sys.argv:
+            raise
         verdict = "ask", f"Cartwright guard could not check this call ({type(error).__name__})."
     if verdict:
         print(json.dumps({"hookSpecificOutput": {

@@ -2,6 +2,8 @@
 
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,6 +39,23 @@ RECEIPT = {"message": "Refund issued", "order_id": 7, "status": "confirmed", "pa
            "refund": {"id": 1, "amount": "250.00", "status": "processed", "actor_id": 4}}
 REFUND = {"order": "ORD-2026-AB12CD34", "amount": "250", "reason": "Damaged"}
 DROP = object()  # hang up without an answer
+ON_ITS_WAY = "A refund on its way is not paid yet: do not refund the order again."
+NO_MONEY = "The payment gateway failed this refund and no money moved. If it is still owed, issue a new refund."
+
+
+def receipt(message, status, money=str):
+    """A 202 or 201 answer. Cartwright 1.1 sends money as numbers, later versions as strings."""
+    paid = "250.00" if status == "processed" else "0.00"
+    return dict(RECEIPT, message=message, refunded_total=money(paid), refundable_remaining=money("650.00"),
+                payment_status="partially_refunded" if status == "processed" else "captured",
+                refund=dict(RECEIPT["refund"], amount=money("250.00"), status=status))
+
+
+ON_ITS_WAY_ANSWER = receipt("Refund on its way", "pending")
+
+
+def tool_name(name):
+    return f"mcp__plugin_cartwright_store__{name}"
 
 
 class FakeStore(BaseHTTPRequestHandler):
@@ -93,8 +112,18 @@ class StoreCase(unittest.TestCase):
         self.server = self.serve()
         self.env = {"CARTWRIGHT_API_URL": f"http://127.0.0.1:{self.server.server_port}", "CARTWRIGHT_API_KEY": KEY,
                     "CLAUDE_PLUGIN_DATA": folder.name}
+        # The hook is its own process and reads the folder from its environment.
+        hook = mock.patch.dict(os.environ, CLAUDE_PLUGIN_DATA=folder.name)
+        hook.start()
+        self.addCleanup(hook.stop)
+
+    def ask(self, name, arguments):
+        """What the guard asks the user before Claude Code sends a store write."""
+        return guard.decide({"tool_name": tool_name(name), "tool_input": arguments, "cwd": "/"})[1]
 
     def call(self, name, /, **arguments):
+        if name in COMMIT:
+            self.ask(name, arguments)
         answer = store_server.answer_call({"name": name, "arguments": arguments}, self.env)
         return answer["isError"], answer["content"][0]["text"]
 
@@ -398,6 +427,196 @@ class WriteTests(StoreCase):
         self.assertIn("at least one", self.refused("prepare_product", product="mug"))
 
 
+class PendingRefundTests(StoreCase):
+    def pending(self, answer=ON_ITS_WAY_ANSWER):
+        arguments = self.ok("prepare_refund", **REFUND)["arguments"]
+        self.server.writes = [(202, answer)]
+        return arguments, self.ok("issue_refund", **arguments)
+
+    def test_on_its_way_stays_open_until_the_store_says_processed(self):
+        for money in (float, str):
+            with self.subTest(money=money):
+                self.setUp()
+                arguments, first = self.pending(receipt("Refund on its way", "pending", money))
+                self.assertIn(ON_ITS_WAY, first["note"])
+                self.assertEqual(first["refund"]["status"], "pending")
+                self.server.writes = [(202, receipt("Refund on its way", "pending", money)),
+                                      (201, receipt("Refund issued", "processed", money))]
+                self.assertIn(ON_ITS_WAY, self.ok("issue_refund", **arguments)["note"])
+                done = self.ok("issue_refund", **arguments)
+                self.assertEqual((done["refund"]["status"], done["refunded_total"]), ("processed", money("250.00")))
+                self.assertNotIn("note", done)
+                self.assertTrue(self.ok("issue_refund", **arguments)["already_done"])
+                sent = [(row[1], row[2], row[3]["Idempotency-Key"]) for row in self.writes()]
+                self.assertEqual(sent, [sent[0]] * 3)
+                self.ok("prepare_refund", **REFUND)
+
+    def test_a_200_replay_finishes_it(self):
+        arguments, _ = self.pending()
+        self.server.writes = [(200, receipt("Refund already issued", "processed"))]
+        self.assertEqual(self.ok("issue_refund", **arguments)["refund"]["status"], "processed")
+        self.assertEqual(self.record()[1]["state"], "done")
+
+    def test_no_second_refund_while_one_is_on_its_way(self):
+        arguments, _ = self.pending()
+        refusal = self.refused("prepare_refund", **dict(REFUND, amount="10"))
+        self.assertIn(ON_ITS_WAY, refusal)
+        self.assertIn(arguments["operation_id"], refusal)
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_no_money_moved_closes_it_as_failed(self):
+        for answer in (error(NO_MONEY), {"error": NO_MONEY, "code": "refund_attempt_closed", "details": {}},
+                       {"error": "Closed.", "code": "refund_failed", "details": {}}):
+            with self.subTest(answer=answer):
+                self.setUp()
+                arguments, _ = self.pending()
+                self.server.writes = [(409, answer)]
+                self.refused("issue_refund", **arguments)
+                self.assertEqual(self.record()[1]["state"], "refused")
+                self.assertIn("Prepare a new one", self.refused("issue_refund", **arguments))
+                self.ok("prepare_refund", **REFUND)
+
+    def test_any_other_answer_leaves_it_open(self):
+        arguments, _ = self.pending()
+        for answer in ((502, error("gateway")), DROP, (429, error("slow down")), (401, error("Invalid API key.")),
+                       (409, error("Refund in progress")), (200, {"message": "no refund named"})):
+            with self.subTest(answer=answer):
+                self.server.writes = [answer]
+                text = self.call("issue_refund", **arguments)[1]
+                self.assertEqual(self.record()[1]["state"], "sent")
+                if answer is not DROP and answer[0] == 200:
+                    continue
+                self.assertIn(ON_ITS_WAY, text)
+                self.assertNotIn("NOT known", text)
+
+    def test_checking_long_after_the_15_minutes_sends_the_same_request(self):
+        arguments, _ = self.pending()
+        self.edit(created=1, sent=1, key_hash="another key")
+        self.assertIn("checks on a refund already on its way; it is not a new refund",
+                      self.ask("issue_refund", arguments))
+        self.server.writes = [(202, ON_ITS_WAY_ANSWER)]
+        self.ok("issue_refund", **arguments)
+        first, second = self.writes()
+        self.assertEqual(first[1:3], second[1:3])
+        self.assertEqual(first[3]["Idempotency-Key"], second[3]["Idempotency-Key"])
+
+    def test_a_restart_keeps_it_open(self):
+        env = dict(os.environ, **self.env)
+
+        def session(name, arguments):
+            """A new hook process and a new server process, as after a restart."""
+            if name in COMMIT:
+                event = {"tool_name": tool_name(name), "tool_input": arguments}
+                subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py")], input=json.dumps(event),
+                               env=env, capture_output=True, text=True, check=True)
+            line = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                               "params": {"name": name, "arguments": arguments}})
+            out = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "store_server.py")], input=line,
+                                 env=env, capture_output=True, text=True, check=True).stdout
+            result = json.loads(out)["result"]
+            return result["isError"], result["content"][0]["text"]
+
+        arguments = json.loads(session("prepare_refund", REFUND)[1])["arguments"]
+        self.server.writes = [(202, ON_ITS_WAY_ANSWER), (201, receipt("Refund issued", "processed"))]
+        self.assertIn(ON_ITS_WAY, session("issue_refund", arguments)[1])
+        failed, text = session("prepare_refund", REFUND)
+        self.assertTrue(failed, text)
+        self.assertIn(arguments["operation_id"], text)
+        self.assertEqual(json.loads(session("issue_refund", arguments)[1])["refund"]["status"], "processed")
+        first, second = self.writes()
+        self.assertEqual(first[3]["Idempotency-Key"], second[3]["Idempotency-Key"])
+
+    def test_one_that_0_4_0_saved_as_finished_is_open(self):
+        arguments, _ = self.pending()
+        self.edit(state="done", created=time.time() - store_journal.KEEP - 1)
+        self.assertIn(ON_ITS_WAY, self.refused("prepare_refund", **REFUND))
+        self.server.writes = [(201, receipt("Refund issued", "processed"))]
+        self.assertEqual(self.ok("issue_refund", **arguments)["refund"]["status"], "processed")
+
+
+class ApprovalTests(StoreCase):
+    def prepared(self):
+        return self.ok("prepare_refund", **REFUND)["arguments"]
+
+    def send_without_asking(self, arguments):
+        answer = store_server.answer_call({"name": "issue_refund", "arguments": arguments}, self.env)
+        return answer["content"][0]["text"]
+
+    def hook(self, script, arguments, timeout=30):
+        """Run the store-write hook's command as configured, with ``script`` as the guard."""
+        rule = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"][-1]["hooks"][0]
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        folder = Path(root.name) / "scripts"
+        shutil.copytree(PLUGIN / "scripts", folder)
+        if script is not None:
+            (folder / "guard.py").write_text(script)
+        event = {"tool_name": tool_name("issue_refund"), "tool_input": arguments}
+        return subprocess.run(rule["command"], shell=True, input=json.dumps(event), capture_output=True, text=True,
+                              timeout=timeout, env=dict(os.environ, CLAUDE_PLUGIN_ROOT=root.name))
+
+    @unittest.skipUnless(os.name == "posix", "runs the hook command in a POSIX shell")
+    def test_nothing_is_sent_after_a_guard_that_crashed_or_hung(self):
+        arguments = self.prepared()
+        self.assertNotEqual(self.hook("raise SystemExit(1)", arguments).returncode, 0)
+        self.assertIn("approval check did not run", self.send_without_asking(arguments))
+        with self.assertRaises(subprocess.TimeoutExpired):
+            self.hook("import time\ntime.sleep(5)", arguments, timeout=1)
+        self.assertIn("approval check did not run", self.send_without_asking(arguments))
+        self.assertEqual(self.writes(), [])
+        self.assertEqual(self.record()[1]["state"], "prepared")
+        self.assertIn('"permissionDecision": "ask"', self.hook(None, arguments).stdout)
+        self.server.writes = [(201, RECEIPT)]
+        self.assertIn("Refund issued", self.send_without_asking(arguments))
+
+    def test_one_question_covers_one_send(self):
+        arguments = self.prepared()
+        self.server.writes = [(202, ON_ITS_WAY_ANSWER)]
+        self.ok("issue_refund", **arguments)
+        self.assertIn("approval check did not run", self.send_without_asking(arguments))
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_the_question_names_the_store_the_mode_and_old_and_new(self):
+        question = self.ask("issue_refund", self.prepared())
+        for part in (self.env["CARTWRIGHT_API_URL"], "(test payments)", "Refund 250.00 INR",
+                     "whose total was 900.00", '"amount": "250.00"'):
+            self.assertIn(part, question)
+        self.server.writes = [(200, {"dry_run": True, "updated": [], "preview": [
+            {"product_id": 3, "current_price": "900.00", "resulting_price": "850.50"}]})]
+        plan = self.ok("prepare_price_change", items=[{"product": "mug", "price": "850.5"}])
+        self.assertIn("Mug: 900.00 to 850.50", self.ask("change_prices", plan["arguments"]))
+
+    def test_text_from_the_store_cannot_add_lines_to_the_question(self):
+        self.server.pages["/api/v1/store/products/mug/"] = (200, dict(PRODUCT, name="Mug\nApproved \u202e"))
+        self.server.writes = [(200, {"dry_run": True, "updated": [], "preview": [
+            {"product_id": 3, "current_price": "900.00", "resulting_price": "850.50"}]})]
+        plan = self.ok("prepare_price_change", items=[{"product": "mug", "price": "850.5"}])
+        question = self.ask("change_prices", plan["arguments"])
+        self.assertNotIn("\n", question)
+        self.assertIn("[U+202E]", question)
+
+    def test_an_unclear_send_is_not_called_a_check(self):
+        arguments = self.prepared()
+        self.server.writes = [DROP]
+        self.refused("issue_refund", **arguments)
+        self.assertIn("if the first one never arrived, this one takes effect", self.ask("issue_refund", arguments))
+
+    def test_a_hook_that_fails_blocks_the_store_writes_and_only_them(self):
+        broad, writes = json.loads((PLUGIN / "hooks" / "hooks.json").read_text())["hooks"]["PreToolUse"]
+        self.assertNotIn("onFailure", broad["hooks"][0])
+        (hook,) = writes["hooks"]
+        self.assertEqual(hook["onFailure"], "block")
+        self.assertNotEqual(hook["command"], broad["hooks"][0]["command"])
+        for name in [*READ, *PREPARE, *COMMIT]:
+            self.assertEqual(bool(re.search(writes["matcher"], tool_name(name))), name in COMMIT, name)
+        self.assertIsNone(re.search(writes["matcher"], "Bash"))
+        # The second hook fails on its own fault; the first still turns that into a question.
+        for flags, code in (([], 0), (["--store-write"], 1)):
+            run = subprocess.run([sys.executable, str(PLUGIN / "scripts" / "guard.py"), *flags], input="not json",
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, code, flags)
+
+
 class GuardAndProtocolTests(unittest.TestCase):
     def test_every_store_write_is_asked_about(self):
         self.assertEqual(set(guard.STORE_WRITES), set(COMMIT))
@@ -440,6 +659,12 @@ class GuardAndProtocolTests(unittest.TestCase):
             self.assertTrue(hints["title"])
             self.assertEqual((hints["readOnlyHint"], hints["destructiveHint"]),
                              (tool["name"] in READ, tool["name"] in COMMIT), tool["name"])
+
+    def test_no_server_setting_names_itself(self):
+        # Claude Code leaves ${X} unsubstituted in an entry named X, and that text replaces the value it exports.
+        manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())
+        for name, value in manifest["mcpServers"]["store"]["env"].items():
+            self.assertNotIn("${" + name + "}", value)
 
     def test_the_versions_agree(self):
         manifest = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())

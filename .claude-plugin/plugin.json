@@ -1,7 +1,7 @@
 {
   "name": "cartwright",
   "displayName": "Cartwright",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Run Cartwright, the headless commerce core, with Claude: install it, deploy it, connect a storefront, extend it, check its health, report bugs, and work a store's orders, refunds, prices and stock. A guard blocks secret reads and asks before risky commands and every store change.",
   "author": {
     "name": "The-CWco",
@@ -13,6 +13,7 @@
   "documentationUrl": "https://github.com/The-CWco/cartwright-plugin#readme",
   "supportUrl": "https://github.com/boredompeaks/CartWright/issues",
   "privacyPolicyUrl": "https://github.com/The-CWco/cartwright-plugin#what-runs-and-privacy",
+  "termsOfServiceUrl": "https://cartwright-site-five.vercel.app/plugin/terms/",
   "license": "MIT",
   "keywords": [
     "commerce",
@@ -45,8 +46,7 @@
       ],
       "env": {
         "CARTWRIGHT_API_URL": "${user_config.api_url}",
-        "CARTWRIGHT_API_KEY": "${user_config.api_key}",
-        "CLAUDE_PLUGIN_DATA": "${CLAUDE_PLUGIN_DATA}"
+        "CARTWRIGHT_API_KEY": "${user_config.api_key}"
       }
     }
   }

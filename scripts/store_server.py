@@ -73,7 +73,7 @@ def handle(message, environ):
     if method == "initialize":
         asked = params.get("protocolVersion")
         return {"protocolVersion": asked if asked in PROTOCOLS else PROTOCOLS[0], "capabilities": {"tools": {}},
-                "serverInfo": {"name": "cartwright-store", "version": "0.4.0"}, "instructions": INSTRUCTIONS}
+                "serverInfo": {"name": "cartwright-store", "version": "0.4.1"}, "instructions": INSTRUCTIONS}
     if method == "ping":
         return {}
     if method == "tools/list":

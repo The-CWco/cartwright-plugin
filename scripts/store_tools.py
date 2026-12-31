@@ -16,6 +16,7 @@ from store_journal import RESEND_WITHIN, SEND_WITHIN
 
 NEXT_STEP = {"pending": "confirmed", "confirmed": "shipped", "shipped": "delivered"}
 REFUNDABLE = ("captured", "partially_refunded")
+ON_ITS_WAY = "A refund on its way is not paid yet: do not refund the order again."
 REASONS = ["restock", "correction", "damage", "returned", "sale", "other"]
 
 ORDER_ROW = ("id", "order_number", "status", "payment_status", "fulfilment_status", "payment_method",
@@ -192,13 +193,17 @@ class Tools:
         with self.journal.locked():
             stuck = self.journal.unfinished(self.store.base, tool, targets)
             if stuck:
+                again = json.dumps(dict(stuck["confirm"], operation_id=stuck["id"]))
+                if "result" in stuck:
+                    raise StoreError(f"{ON_ITS_WAY} To check on it, call {tool} with exactly these values, which "
+                                     f"sends the same request again: {again}")
                 raise StoreError(
                     "An earlier request like this was sent and its outcome is not known, so a new one could do it "
-                    f"twice. Call {tool} again with exactly these values, which resends it safely: "
-                    + json.dumps(dict(stuck["confirm"], operation_id=stuck["id"]))
+                    f"twice. Call {tool} again with exactly these values, which resends it safely: {again}"
                 )
-            record = self.journal.create(store=self.store.base, key_hash=self._key_hash(), kind=tool, targets=targets,
-                                         method=method, path=path, body=body, confirm=confirm)
+            record = self.journal.create(store=self.store.base, mode=self.store.mode, key_hash=self._key_hash(),
+                                         kind=tool, targets=targets, method=method, path=path, body=body,
+                                         confirm=confirm, summary=summary)
         return {
             "nothing_changed_yet": True,
             "store": f"{self.store.base} ({self.store.mode} payments)",
@@ -232,6 +237,10 @@ class Tools:
         if record["state"] == "replaced":
             raise StoreError("A newer one was prepared for the same thing, so this one was not sent. Use the newer one.")
         self._check_age(record)
+        # A hook that crashed or timed out lets the call through on Claude Code older than 2.1.295.
+        if not self.journal.take_asked(operation_id):
+            raise StoreError("The plugin's approval check did not run for this call, so nothing was sent. The user "
+                             "looks at 'Guard' in the plugin's README, then call this again.")
         first = record["state"] == "prepared"
         # Saved before sending: a crash from here on leaves "sent", never "prepared".
         record.update(state="sent", sent=record.get("sent") or time.time())
@@ -241,16 +250,26 @@ class Tools:
         except (NotSent, Refused) as error:
             self._settle_refusal(record, error, first)
             if record["state"] == "sent":
-                raise StoreError(f"{error} {self._still_unknown(tool)}") from None
+                raise StoreError(f"{error} {self._still_open(record)}") from None
             raise
         except Unknown as error:
-            raise StoreError(f"{error} {self._still_unknown(tool)}") from None
-        record.update(state="done", result=self._result(tool, answer))
+            raise StoreError(f"{error} {self._still_open(record)}") from None
+        record["result"] = self._result(tool, answer)
+        # A refund is paid only once the store says processed; until then the operation stays open.
+        paid = tool != "issue_refund" or record["result"]["refund"].get("status") == "processed"
+        if paid:
+            record["state"] = "done"
         self.journal.save(record)
-        return record["result"]
+        if paid:
+            return record["result"]
+        return dict(record["result"], note=f"{ON_ITS_WAY} To check on it, call {tool} again later with the same "
+                                           "arguments.")
 
     @staticmethod
-    def _still_unknown(tool):
+    def _still_open(record):
+        tool = record["kind"]
+        if "result" in record:
+            return f"{ON_ITS_WAY} Call {tool} again later with the same arguments to check on it."
         return (f"It is NOT known whether this took effect. Do not prepare it again: call {tool} again with the same "
                 "arguments, a little later, which cannot do it twice.")
 
@@ -273,7 +292,7 @@ class Tools:
             record["state"] = "prepared" if undecided else "refused"
         elif isinstance(error, Refused) and not error.undecided and (
             # A refund that failed may still be in progress unless the store says otherwise.
-            record["kind"] != "issue_refund" or "no money moved" in " ".join(str(error).split())
+            record["kind"] != "issue_refund" or error.moved_nothing
         ):
             record["state"] = "refused"
         else:

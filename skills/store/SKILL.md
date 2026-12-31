@@ -25,6 +25,8 @@ chat, and never call the API with `curl` instead.
 
 - The user decides refund amounts and reasons, prices and stock. Ask when one is missing.
 - One agreement covers one summary. Several orders are several changes, each with its own approval.
+- A refund on its way is not paid yet: do not refund the order again. To check on it, call `issue_refund`
+  again with the same arguments, which sends the same request.
 - Outcome not known: call the same tool again with the same arguments. Never prepare it anew.
 - Refused: tell the user the reason. Do not try another way round a limit or a missing scope.
 - An order's next step is one of confirmed, shipped, delivered. Mark an order shipped only when the user
